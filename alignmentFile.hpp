@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/resource.h>
 #include <string>
 
 #include <htslib/hts.h>
@@ -59,14 +61,30 @@ inline void SetCramReference( const char *fasta )
 	CramReference() = fasta ;
 }
 
+// Allow this program to have cnt files open at the same time, as far as the system permits.
+inline void AllowOpenFiles( int cnt )
+{
+	struct rlimit limit ;
+	if ( getrlimit( RLIMIT_NOFILE, &limit ) != 0 || limit.rlim_cur >= (rlim_t)cnt )
+		return ;
+	limit.rlim_cur = ( limit.rlim_max < (rlim_t)cnt ) ? limit.rlim_max : (rlim_t)cnt ;
+	setrlimit( RLIMIT_NOFILE, &limit ) ; // if this fails, opening a file reports the error.
+}
+
+inline const char *OpenFilesHint( int error )
+{
+	return ( error == EMFILE ) ? " Too many files are open, raise the limit with \"ulimit -n\"." : "" ;
+}
+
 // Open a SAM/BAM/CRAM file and read its header. The format is decided by the content of the file.
 // Exit if the file can not be used.
 inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
 {
+	errno = 0 ;
 	samFile *fp = sam_open( fileName, "r" ) ;
 	if ( fp == NULL )
 	{
-		fprintf( stderr, "Error: can not open %s.\n", fileName ) ;
+		fprintf( stderr, "Error: can not open %s.%s\n", fileName, OpenFilesHint( errno ) ) ;
 		exit( 1 ) ;
 	}
 	if ( hts_get_format( fp )->category != sequence_data || ( *header = sam_hdr_read( fp ) ) == NULL )
@@ -82,9 +100,10 @@ inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
 			fprintf( stderr, "Error: %s is truncated.\n", fileName ) ;
 			exit( 1 ) ;
 		}
+		errno = 0 ;
 		if ( CramReference() != "" && hts_set_opt( fp, CRAM_OPT_REFERENCE, CramReference().c_str() ) != 0 )
 		{
-			fprintf( stderr, "Error: can not use the reference %s for %s.\n", CramReference().c_str(), fileName ) ;
+			fprintf( stderr, "Error: can not use the reference %s for %s.%s\n", CramReference().c_str(), fileName, OpenFilesHint( errno ) ) ;
 			exit( 1 ) ;
 		}
 	}
@@ -101,9 +120,9 @@ inline bool ReadAlignment( samFile *fp, sam_hdr_t *header, bam1_t *b, const char
 		return false ;
 
 	if ( hts_get_format( fp )->format == cram )
-		fprintf( stderr, "Error: can not read the alignments in %s. The file is damaged, or its reference is missing or wrong (see option --ref).\n", fileName ) ;
+		fprintf( stderr, "Error: can not read the alignments in %s. The file is damaged or has an invalid alignment, or its reference is missing or wrong (see option --ref).\n", fileName ) ;
 	else
-		fprintf( stderr, "Error: can not read the alignments in %s. The file is truncated or damaged.\n", fileName ) ;
+		fprintf( stderr, "Error: can not read the alignments in %s. The file is truncated or damaged, or has an invalid alignment.\n", fileName ) ;
 	exit( 1 ) ;
 }
 

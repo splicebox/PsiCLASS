@@ -91,6 +91,13 @@ ok "CRAM: embedded reference, without --ref" $?
 "$WD/psiclass" -b cram_named.bam,s2.cram --ref genome/ref.fa -o named/ > named.log 2>&1 && same_results bam named
 ok "CRAM: the file name does not matter" $?
 
+list=""
+for ((i = 0 ; i < 60 ; ++i)) ; do list="$list -b s$((i % 2 + 1)).cram" ; done
+mkdir many
+(ulimit -S -n 64 ; "$WD/classes" --ref genome/ref.fa $list -s bam/subexon/psiclass_subexon_combined.out -o many/x) > many.log 2>&1 &&
+	cmp -s <(grep -v '^#' many/x_sample_59.gtf) <(grep -v '^#' many/x_sample_1.gtf) && [ -s many/x_sample_59.gtf ]
+ok "CRAM: more samples than the limit on open files" $?
+
 ### Errors
 for p in 1 2
 do

@@ -221,7 +221,9 @@ int main( int argc, char *argv[] )
 	}
 
 	// Open the files after reading all the options, because CRAM files need the reference.
+	// Each sample needs the alignment file, the reference for CRAM and the output file.
 	size = alignmentFileNames.size() ;
+	AllowOpenFiles( 3 * size + 50 ) ;
 	for ( i = 0 ; i < size ; ++i )
 	{
 		Alignments a ;
