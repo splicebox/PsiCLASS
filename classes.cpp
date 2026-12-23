@@ -12,9 +12,9 @@
 char usage[] = "./classes [OPTIONS]:\n"
 	"Required:\n"
 	"\t-s STRING: path to the subexon file.\n"
-	"\t-b STRING: path to the BAM file.\n"
+	"\t-b STRING: path to the BAM/CRAM file.\n"
 	"\t\tor\n"
-	"\t--lb STRING: path to the file of the list of BAM files.\n"
+	"\t--lb STRING: path to the file of the list of BAM/CRAM files.\n"
 	"Optional:\n"
 	"\t-p INT: number of threads. (default: 1)\n"
 	"\t-o STRING: the prefix of the output file. (default: not used)\n"
@@ -26,6 +26,7 @@ char usage[] = "./classes [OPTIONS]:\n"
 	"\t--hasMateIdSuffix: the read id has suffix such as .1, .2 for a mate pair. (default: false)\n"
 	"\t--maxDpConstraintSize: the maximum number of subexons a constraint can cover in dynamic programming. (default: 7; -1 for inf)\n"
 	"\t--primaryParalog: use primary alignment to retain paralog genes instead of unique alignments. (default: not used)\n"
+	"\t--ref STRING: path to the reference fasta file for CRAM input. (default: not used)\n"
 	;
 
 static const char *short_options = "s:b:f:o:d:p:c:h" ;
@@ -37,6 +38,7 @@ static struct option long_options[] =
 		{ "primaryParalog", no_argument, 0, 10003 },
 		{ "maxDpConstraintSize", required_argument, 0, 10004 },
 		{ "stranded", required_argument, 0, 10005 }, 
+		{ "ref", required_argument, 0, 10006 },
 		{ (char *)0, 0, 0, 0} 
 	} ;
 
@@ -119,6 +121,7 @@ int main( int argc, char *argv[] )
 	int strandedLib = 0 ;
 	
 	std::vector<Alignments> alignmentFiles ;
+	std::vector<std::string> alignmentFileNames ;
 	SubexonCorrelation subexonCorrelation ;
 	
 	classifierThreshold = 0.05 ;
@@ -134,10 +137,7 @@ int main( int argc, char *argv[] )
 		}
 		else if ( c == 'b' )
 		{
-			Alignments a ;
-			a.Open( optarg ) ;
-			//a.SetAllowClip( false ) ;
-			alignmentFiles.push_back( a ) ;
+			alignmentFileNames.push_back( optarg ) ;
 		}
 		else if ( c == 'c' )
 		{
@@ -176,9 +176,7 @@ int main( int argc, char *argv[] )
 					--len ;
 
 				}
-				Alignments a ;
-				a.Open( buffer ) ;
-				alignmentFiles.push_back( a ) ;
+				alignmentFileNames.push_back( buffer ) ;
 			}
 			fclose( fp ) ;
 		}
@@ -201,6 +199,10 @@ int main( int argc, char *argv[] )
 			else if (!strcmp(optarg, "fr"))
 				strandedLib = 2 ;
 		}
+		else if ( c == 10006 ) // the reference for CRAM
+		{
+			SetCramReference( optarg ) ;
+		}
 		else
 		{
 			printf( "%s", usage ) ;
@@ -212,10 +214,20 @@ int main( int argc, char *argv[] )
 		printf( "Cannot find combined subexon file.\n" ) ;
 		exit( 1 ) ;
 	}
-	if ( alignmentFiles.size() < 1 )
+	if ( alignmentFileNames.size() < 1 )
 	{
-		printf( "Must use -b option to specify BAM files.\n" ) ;
+		printf( "Must use -b option to specify BAM/CRAM files.\n" ) ;
 		exit( 1 ) ;
+	}
+
+	// Open the files after reading all the options, because CRAM files need the reference.
+	size = alignmentFileNames.size() ;
+	for ( i = 0 ; i < size ; ++i )
+	{
+		Alignments a ;
+		a.Open( (char *)alignmentFileNames[i].c_str() ) ;
+		//a.SetAllowClip( false ) ;
+		alignmentFiles.push_back( a ) ;
 	}
 
 	if (strandedLib != 0)
