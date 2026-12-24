@@ -68,13 +68,13 @@ subexon-graph.o: SubexonGraph.cpp SubexonGraph.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
 constraints.o: Constraints.cpp Constraints.hpp SubexonGraph.hpp alignments.hpp alignmentFile.hpp BitTable.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
-transcript-decider.o: TranscriptDecider.cpp TranscriptDecider.hpp Constraints.hpp BitTable.hpp
+transcript-decider.o: TranscriptDecider.cpp TranscriptDecider.hpp Constraints.hpp BitTable.hpp alignments.hpp alignmentFile.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
 classes.o: classes.cpp SubexonGraph.hpp SubexonCorrelation.hpp BitTable.hpp Constraints.hpp alignments.hpp alignmentFile.hpp TranscriptDecider.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
 trust-splice.o: GetTrustedSplice.cpp alignments.hpp alignmentFile.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
-vote-transcripts.o: Vote.cpp TranscriptDecider.hpp
+vote-transcripts.o: Vote.cpp TranscriptDecider.hpp alignments.hpp alignmentFile.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)
 junc.o: FindJunction.cpp alignmentFile.hpp
 	$(CXX) -c -o $@ $(LINKPATH) $(CXXFLAGS) $< $(LINKFLAGS)

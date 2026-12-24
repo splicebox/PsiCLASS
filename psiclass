@@ -200,7 +200,7 @@ if ( scalar( @bamFiles ) == 0 )
 	die "Must use option --lb to specify the list of BAM/CRAM files.\n" ;
 }
 
-if ( $refFile ne "" && !-r $refFile )
+if ( $refFile ne "" && $stage <= 3 && !-r $refFile )
 {
 	die "Error: can not read the reference $refFile.\n" ;
 }

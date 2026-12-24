@@ -799,7 +799,7 @@ int main( int argc, char *argv[] )
 		else
 		{
 			fprintf( stderr, "Unknown argument: %s\n", argv[i] ) ;
-			return 0 ;
+			return 1 ;
 		}
 	}
 

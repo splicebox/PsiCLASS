@@ -8,11 +8,14 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <pthread.h>
 #include <sys/resource.h>
 #include <string>
+#include <vector>
 
 #include <htslib/hts.h>
 #include <htslib/sam.h>
+#include <htslib/cram.h>
 #include <htslib/faidx.h>
 
 // The path to the reference fasta file for CRAM. Empty if the user did not give one.
@@ -22,17 +25,58 @@ inline std::string &CramReference()
 	return reference ;
 }
 
-// Create the .fai file if there is none. Several programs may start at the same time, so
-// write to temporary files and move them to the final place.
+// Shared CRAM reference cache so programs that open many samples at once (e.g. classes)
+// load one copy of the reference and use one reference FD when chromosome orders match.
+struct SharedCramRefState
+{
+	pthread_mutex_t lock ;
+	refs_t *refs ;
+	int activeHandles ;
+	std::vector<std::string> chromNames ;
+
+	SharedCramRefState() : refs( NULL ), activeHandles( 0 )
+	{
+		pthread_mutex_init( &lock, NULL ) ;
+	}
+} ;
+
+inline SharedCramRefState &SharedCramRef()
+{
+	static SharedCramRefState state ;
+	return state ;
+}
+
+inline bool MatchesChromOrder( sam_hdr_t *header, const std::vector<std::string> &names )
+{
+	int n = sam_hdr_nref( header ) ;
+	if ( n != (int)names.size() )
+		return false ;
+	for ( int i = 0 ; i < n ; ++i )
+	{
+		if ( names[i] != sam_hdr_tid2name( header, i ) )
+			return false ;
+	}
+	return true ;
+}
+
+// Create the .fai (and .gzi for bgzipped fasta) if missing. Several programs may start at the
+// same time, so write to temporary files and move them into place.
 inline void IndexReference( const std::string &fasta )
 {
 	std::string fai = fasta + ".fai" ;
 	std::string gzi = fasta + ".gzi" ; // only for a bgzip compressed fasta file.
-	if ( access( fai.c_str(), R_OK ) == 0 )
+	bool needGzi = false ;
+	htsFile *rfp = hts_open( fasta.c_str(), "r" ) ;
+	if ( rfp != NULL )
+	{
+		needGzi = ( hts_get_format( rfp )->compression == bgzf ) ;
+		hts_close( rfp ) ;
+	}
+	if ( access( fai.c_str(), R_OK ) == 0 && ( !needGzi || access( gzi.c_str(), R_OK ) == 0 ) )
 		return ;
 
 	char suffix[64] ;
-	sprintf( suffix, ".tmp%d", (int)getpid() ) ;
+	snprintf( suffix, sizeof( suffix ), ".tmp%d", (int)getpid() ) ;
 	std::string tmpFai = fai + suffix ;
 	std::string tmpGzi = gzi + suffix ;
 	bool success = ( fai_build3( fasta.c_str(), tmpFai.c_str(), tmpGzi.c_str() ) == 0 ) ;
@@ -57,7 +101,6 @@ inline void SetCramReference( const char *fasta )
 		fprintf( stderr, "Error: can not read the reference %s.\n", fasta ) ;
 		exit( 1 ) ;
 	}
-	IndexReference( fasta ) ;
 	CramReference() = fasta ;
 }
 
@@ -87,23 +130,60 @@ inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
 		fprintf( stderr, "Error: can not open %s.%s\n", fileName, OpenFilesHint( errno ) ) ;
 		exit( 1 ) ;
 	}
-	if ( hts_get_format( fp )->category != sequence_data || ( *header = sam_hdr_read( fp ) ) == NULL )
+	enum htsExactFormat format = hts_get_format( fp )->format ;
+	if ( ( format != sam && format != bam && format != cram ) || ( *header = sam_hdr_read( fp ) ) == NULL )
 	{
 		fprintf( stderr, "Error: %s is not a valid SAM, BAM or CRAM file.\n", fileName ) ;
 		exit( 1 ) ;
 	}
-
-	if ( hts_get_format( fp )->format == cram )
+	if ( hts_check_EOF( fp ) == 0 )
 	{
-		if ( hts_check_EOF( fp ) == 0 )
+		fprintf( stderr, "Error: %s is truncated.\n", fileName ) ;
+		exit( 1 ) ;
+	}
+
+	// Share a single reference handle across CRAM files whose @SQ chromosome order matches
+	// (htslib indexes a shared refs_t by the chromosome order of the file that created it).
+	// Files with a different chromosome list/order get their own reference handle.
+	if ( format == cram && CramReference() != "" )
+	{
+		SharedCramRefState &shared = SharedCramRef() ;
+		pthread_mutex_lock( &shared.lock ) ;
+		int ret ;
+		if ( shared.refs != NULL && MatchesChromOrder( *header, shared.chromNames ) )
 		{
-			fprintf( stderr, "Error: %s is truncated.\n", fileName ) ;
-			exit( 1 ) ;
+			errno = 0 ;
+			ret = hts_set_opt( fp, CRAM_OPT_SHARED_REF, shared.refs ) ;
+			if ( ret == 0 )
+				++shared.activeHandles ;
 		}
-		errno = 0 ;
-		if ( CramReference() != "" && hts_set_opt( fp, CRAM_OPT_REFERENCE, CramReference().c_str() ) != 0 )
+		else
 		{
-			fprintf( stderr, "Error: can not use the reference %s for %s.%s\n", CramReference().c_str(), fileName, OpenFilesHint( errno ) ) ;
+			IndexReference( CramReference() ) ;
+			errno = 0 ;
+			ret = hts_set_opt( fp, CRAM_OPT_REFERENCE, CramReference().c_str() ) ;
+			if ( ret == 0 && shared.refs == NULL )
+			{
+				refs_t *refs = cram_get_refs( fp ) ;
+				if ( refs != NULL )
+				{
+					// Mark the first handle as shared so htslib uses reference-counted locking.
+					hts_set_opt( fp, CRAM_OPT_SHARED_REF, refs ) ;
+					shared.refs = refs ;
+					shared.activeHandles = 1 ;
+					int n = sam_hdr_nref( *header ) ;
+					shared.chromNames.clear() ;
+					shared.chromNames.reserve( n ) ;
+					for ( int i = 0 ; i < n ; ++i )
+						shared.chromNames.push_back( sam_hdr_tid2name( *header, i ) ) ;
+				}
+			}
+		}
+		int savedErrno = errno ;
+		pthread_mutex_unlock( &shared.lock ) ;
+		if ( ret != 0 )
+		{
+			fprintf( stderr, "Error: can not use the reference %s for %s.%s\n", CramReference().c_str(), fileName, OpenFilesHint( savedErrno ) ) ;
 			exit( 1 ) ;
 		}
 	}
@@ -128,6 +208,26 @@ inline bool ReadAlignment( samFile *fp, sam_hdr_t *header, bam1_t *b, const char
 
 inline void CloseAlignmentFile( samFile *fp, sam_hdr_t *header )
 {
+	if ( fp != NULL && hts_get_format( fp )->format == cram )
+	{
+		SharedCramRefState &shared = SharedCramRef() ;
+		pthread_mutex_lock( &shared.lock ) ;
+		bool usesShared = ( shared.refs != NULL && cram_get_refs( fp ) == shared.refs ) ;
+		sam_hdr_destroy( header ) ;
+		sam_close( fp ) ;
+		if ( usesShared )
+		{
+			--shared.activeHandles ;
+			if ( shared.activeHandles <= 0 )
+			{
+				shared.refs = NULL ;
+				shared.activeHandles = 0 ;
+				shared.chromNames.clear() ;
+			}
+		}
+		pthread_mutex_unlock( &shared.lock ) ;
+		return ;
+	}
 	sam_hdr_destroy( header ) ;
 	sam_close( fp ) ;
 }

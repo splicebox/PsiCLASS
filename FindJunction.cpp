@@ -764,6 +764,27 @@ char GetStrandFromStrandedLib(int flag)
 	}
 }
 
+// Read a line of SAM text from a file whose header has been read. Do not open the file again
+// for this, because a pipe can be read only once. Return false at the end of the file.
+bool ReadSamLine( samFile *fp, char *buffer, int size, const char *fileName )
+{
+	// When there is no header, reading it leaves the first alignment in fp->line.
+	if ( fp->line.l == 0 )
+	{
+		int ret = hts_getline( fp, '\n', &fp->line ) ;
+		if ( ret == -1 )
+			return false ;
+		if ( ret < -1 )
+		{
+			fprintf( stderr, "Error: can not read the alignments in %s. The file is truncated or damaged.\n", fileName ) ;
+			exit( 1 ) ;
+		}
+	}
+	snprintf( buffer, size, "%s\n", fp->line.s ) ;
+	fp->line.l = 0 ;
+	return true ;
+}
+
 int main( int argc, char *argv[] ) 
 {
 	FILE *fp ;
@@ -872,6 +893,16 @@ int main( int argc, char *argv[] )
 	fp = NULL ;
 	if ( !strcmp( argv[1], "-" ) )
 	{
+		if ( readIdCnt >= 0 )
+		{
+			fpsam = OpenAlignmentFile( "-", &header ) ;
+			b = bam_init1() ;
+			for ( i = 0 ; i < readIdCnt && ReadAlignment( fpsam, header, b, "-" ) ; ++i )
+				printf( "%s\n", bam_get_qname( b ) ) ;
+			bam_destroy1( b ) ;
+			CloseAlignmentFile( fpsam, header ) ;
+			return 0 ;
+		}
 		useSam = false ;
 		fp = stdin ;
 	}
@@ -883,21 +914,14 @@ int main( int argc, char *argv[] )
 			b = bam_init1() ;
 			for ( i = 0 ; i < readIdCnt && ReadAlignment( fpsam, header, b, argv[1] ) ; ++i )
 				printf( "%s\n", bam_get_qname( b ) ) ;
+			bam_destroy1( b ) ;
+			CloseAlignmentFile( fpsam, header ) ;
 			return 0 ;
 		}
 
-		if ( hts_get_format( fpsam )->format == sam )
-		{
-			// Parse the text by this program.
-			CloseAlignmentFile( fpsam, header ) ;
+		// sam_read1 can not parse SAM text without a header, so this program parses it.
+		if ( hts_get_format( fpsam )->format == sam && sam_hdr_nref( header ) == 0 )
 			useSam = false ;
-			fp = fopen( argv[1], "r" ) ;
-			if ( fp == NULL )
-			{
-				fprintf( stderr, "Error: can not open %s.\n", argv[1] ) ;
-				return 1 ;
-			}
-		}
 	}
 
 	while ( 1 )
@@ -978,7 +1002,12 @@ int main( int argc, char *argv[] )
 		else
 		{
 			char *p ;
-			if ( !fgets( line, LINE_SIZE, fp ) )
+			if ( fp != NULL )
+			{
+				if ( !fgets( line, LINE_SIZE, fp ) )
+					break ;
+			}
+			else if ( !ReadSamLine( fpsam, line, LINE_SIZE, argv[1] ) )
 				break ;
 			if ( line[0] == '\0' || line[0] == '@' )
 				continue ;
