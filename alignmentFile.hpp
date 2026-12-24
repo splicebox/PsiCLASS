@@ -8,14 +8,11 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <pthread.h>
 #include <sys/resource.h>
 #include <string>
-#include <vector>
 
 #include <htslib/hts.h>
 #include <htslib/sam.h>
-#include <htslib/cram.h>
 #include <htslib/faidx.h>
 
 // The path to the reference fasta file for CRAM. Empty if the user did not give one.
@@ -23,40 +20,6 @@ inline std::string &CramReference()
 {
 	static std::string reference ;
 	return reference ;
-}
-
-// Shared CRAM reference cache so programs that open many samples at once (e.g. classes)
-// load one copy of the reference and use one reference FD when chromosome orders match.
-struct SharedCramRefState
-{
-	pthread_mutex_t lock ;
-	refs_t *refs ;
-	int activeHandles ;
-	std::vector<std::string> chromNames ;
-
-	SharedCramRefState() : refs( NULL ), activeHandles( 0 )
-	{
-		pthread_mutex_init( &lock, NULL ) ;
-	}
-} ;
-
-inline SharedCramRefState &SharedCramRef()
-{
-	static SharedCramRefState state ;
-	return state ;
-}
-
-inline bool MatchesChromOrder( sam_hdr_t *header, const std::vector<std::string> &names )
-{
-	int n = sam_hdr_nref( header ) ;
-	if ( n != (int)names.size() )
-		return false ;
-	for ( int i = 0 ; i < n ; ++i )
-	{
-		if ( names[i] != sam_hdr_tid2name( header, i ) )
-			return false ;
-	}
-	return true ;
 }
 
 // Create the .fai (and .gzi for bgzipped fasta) if missing. Several programs may start at the
@@ -142,48 +105,16 @@ inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
 		exit( 1 ) ;
 	}
 
-	// Share a single reference handle across CRAM files whose @SQ chromosome order matches
-	// (htslib indexes a shared refs_t by the chromosome order of the file that created it).
-	// Files with a different chromosome list/order get their own reference handle.
+	// Each file has its own handle on the reference. Sharing one makes htslib load whole
+	// chromosomes, which is slow when threads read different chromosomes, and find them with
+	// the chromosome order of the first file.
 	if ( format == cram && CramReference() != "" )
 	{
-		SharedCramRefState &shared = SharedCramRef() ;
-		pthread_mutex_lock( &shared.lock ) ;
-		int ret ;
-		if ( shared.refs != NULL && MatchesChromOrder( *header, shared.chromNames ) )
+		IndexReference( CramReference() ) ;
+		errno = 0 ;
+		if ( hts_set_opt( fp, CRAM_OPT_REFERENCE, CramReference().c_str() ) != 0 )
 		{
-			errno = 0 ;
-			ret = hts_set_opt( fp, CRAM_OPT_SHARED_REF, shared.refs ) ;
-			if ( ret == 0 )
-				++shared.activeHandles ;
-		}
-		else
-		{
-			IndexReference( CramReference() ) ;
-			errno = 0 ;
-			ret = hts_set_opt( fp, CRAM_OPT_REFERENCE, CramReference().c_str() ) ;
-			if ( ret == 0 && shared.refs == NULL )
-			{
-				refs_t *refs = cram_get_refs( fp ) ;
-				if ( refs != NULL )
-				{
-					// Mark the first handle as shared so htslib uses reference-counted locking.
-					hts_set_opt( fp, CRAM_OPT_SHARED_REF, refs ) ;
-					shared.refs = refs ;
-					shared.activeHandles = 1 ;
-					int n = sam_hdr_nref( *header ) ;
-					shared.chromNames.clear() ;
-					shared.chromNames.reserve( n ) ;
-					for ( int i = 0 ; i < n ; ++i )
-						shared.chromNames.push_back( sam_hdr_tid2name( *header, i ) ) ;
-				}
-			}
-		}
-		int savedErrno = errno ;
-		pthread_mutex_unlock( &shared.lock ) ;
-		if ( ret != 0 )
-		{
-			fprintf( stderr, "Error: can not use the reference %s for %s.%s\n", CramReference().c_str(), fileName, OpenFilesHint( savedErrno ) ) ;
+			fprintf( stderr, "Error: can not use the reference %s for %s.%s\n", CramReference().c_str(), fileName, OpenFilesHint( errno ) ) ;
 			exit( 1 ) ;
 		}
 	}
@@ -208,26 +139,6 @@ inline bool ReadAlignment( samFile *fp, sam_hdr_t *header, bam1_t *b, const char
 
 inline void CloseAlignmentFile( samFile *fp, sam_hdr_t *header )
 {
-	if ( fp != NULL && hts_get_format( fp )->format == cram )
-	{
-		SharedCramRefState &shared = SharedCramRef() ;
-		pthread_mutex_lock( &shared.lock ) ;
-		bool usesShared = ( shared.refs != NULL && cram_get_refs( fp ) == shared.refs ) ;
-		sam_hdr_destroy( header ) ;
-		sam_close( fp ) ;
-		if ( usesShared )
-		{
-			--shared.activeHandles ;
-			if ( shared.activeHandles <= 0 )
-			{
-				shared.refs = NULL ;
-				shared.activeHandles = 0 ;
-				shared.chromNames.clear() ;
-			}
-		}
-		pthread_mutex_unlock( &shared.lock ) ;
-		return ;
-	}
 	sam_hdr_destroy( header ) ;
 	sam_close( fp ) ;
 }

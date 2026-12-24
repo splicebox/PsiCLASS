@@ -27,7 +27,7 @@ You will find the executable files in the downloaded directory. If you want to r
 
 PsiCLASS depends on [pthreads](http://en.wikipedia.org/wiki/POSIX_Threads) and [htslib](https://github.com/samtools/htslib).
 
-To check the build, run `tests/run_tests.sh`. The tests need samtools 1.x.
+To check the build, run `tests/run_tests.sh`. The tests need samtools 1.10 or newer.
 
 
 ### Usage
@@ -70,6 +70,8 @@ When running PsiCLASS with STAR alignments, run STAR with the option `--outSAMst
 	./psiclass -b s1.cram,s2.cram --ref genome.fa
 
 If there is no `genome.fa.fai` file, PsiCLASS creates it, so the directory of the genome must be writable in that case. Without `--ref`, the reference is looked up by htslib: in the CRAM file itself if it is embedded, with the environment variables `REF_PATH` and `REF_CACHE`, and at the path recorded in the CRAM header. PsiCLASS stops with an error if the reference is missing or does not match the CRAM file.
+
+*Truncated files.* PsiCLASS stops with an error if a BAM or CRAM file is truncated. This includes BAM files without the end-of-file marker, which earlier versions accepted with a warning. Run `samtools quickcheck -v *.bam` to find such files.
 
 *Trusted introns from other sources.* By default, PsiCLASS determines a set of trusted introns from the input spliced alignments, to use in building the global subexon graph. Alternatively, the user can supply an external set of trusted introns, for instance extracted from the GENCODE gene annotations or judiciously selected from the input data using a tool like [JULIP](https://github.com/Guangyu-Yang/JULiP). This file must contain three columns:
 

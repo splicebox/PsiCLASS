@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 
 # Check that PsiCLASS gives the same results for BAM and CRAM input.
-# Needs samtools 1.x to make the CRAM files. Run "make" first.
+# Needs samtools 1.10 or newer to make the CRAM files. Run "make" first.
 # Usage: tests/run_tests.sh [PsiCLASS directory (default: the one containing this script)]
 
 TESTS=$(cd "$(dirname "$0")" && pwd)
 WD=$(cd "${1:-$TESTS/..}" && pwd)
 SAMTOOLS=${SAMTOOLS:-samtools}
-"$SAMTOOLS" --version > /dev/null || { echo "The tests need samtools 1.x. Set SAMTOOLS to its path." ; exit 1 ; }
+"$SAMTOOLS" --version > /dev/null || { echo "The tests need samtools 1.10 or newer. Set SAMTOOLS to its path." ; exit 1 ; }
 
 T=$(mktemp -d)
 trap 'chmod -R u+w "$T" 2>/dev/null ; rm -rf "$T"' EXIT
@@ -136,10 +136,6 @@ mkdir many
 (ulimit -S -n 64 ; "$WD/classes" -p 4 --ref genome/ref.fa $list -s bam/subexon/psiclass_subexon_combined.out -o many/x) > many.log 2>&1 &&
 	cmp -s <(grep -v '^#' many/x_sample_59.gtf) <(grep -v '^#' many/x_sample_1.gtf) && [ -s many/x_sample_59.gtf ]
 ok "CRAM: more samples than the limit on open files" $?
-mkdir many_shared
-(ulimit -S -n 140 && ulimit -H -n 140 && "$WD/classes" -p 4 --ref genome/ref.fa $list -s bam/subexon/psiclass_subexon_combined.out -o many_shared/x) > many_shared.log 2>&1 &&
-	cmp -s <(grep -v '^#' many_shared/x_sample_59.gtf) <(grep -v '^#' many_shared/x_sample_1.gtf) && [ -s many_shared/x_sample_59.gtf ]
-ok "CRAM: classes shares the reference across 60 samples with -p 4" $?
 for i in swap extra
 do
 	mkdir $i.bam_out $i.cram_out
