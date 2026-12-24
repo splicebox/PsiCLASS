@@ -1,0 +1,12 @@
+# Build artifacts
+*.o
+*.gch
+/add-genename
+/addXS
+/classes
+/combine-subexons
+/grader
+/junc
+/subexon-info
+/trust-splice
+/vote-transcripts
