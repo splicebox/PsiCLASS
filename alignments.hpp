@@ -1,9 +1,9 @@
-// The class handles reading the bam file
+// The class handles reading the bam/cram file
 
 #ifndef _LSONG_RSCAF_ALIGNMENT_HEADER
 #define _LSONG_RSCAF_ALIGNMENT_HEADER
 
-#include "samtools-0.1.19/sam.h"
+#include "alignmentFile.hpp"
 #include <map>
 #include <string>
 #include <assert.h>
@@ -16,7 +16,8 @@
 class Alignments
 {
 private:
-	samfile_t *fpSam ;	
+	samFile *fpSam ;	
+	sam_hdr_t *header ;
 	bam1_t *b ;
 
 	char fileName[1024] ;
@@ -38,17 +39,13 @@ private:
 
 	void Open()
 	{
-		fpSam = samopen( fileName, "rb", 0 ) ;
-		if ( !fpSam->header )
-		{
-			fprintf( stderr, "Can not open %s.\n", fileName ) ;
-			exit( 1 ) ;
-		}
+		fpSam = OpenAlignmentFile( fileName, &header ) ;
+		SkipBases( fpSam ) ; // no result depends on the bases or on NM here.
 
 		// Collect the chromosome information
-		for ( int i = 0 ; i < fpSam->header->n_targets ; ++i )		
+		for ( int i = 0 ; i < sam_hdr_nref( header ) ; ++i )		
 		{
-			std::string s( fpSam->header->target_name[i] ) ;
+			std::string s( sam_hdr_tid2name( header, i ) ) ;
 			chrNameToId[s] = i ;
 		}
 		opened = true ;
@@ -67,6 +64,8 @@ public:
 	Alignments() 
 	{ 
 		b = NULL ; 
+		fpSam = NULL ;
+		header = NULL ;
 		opened = false ; 
 		atBegin = true ;
 		atEnd = false ;
@@ -105,8 +104,9 @@ public:
 
 	void Close()
 	{
-		samclose( fpSam ) ;
+		CloseAlignmentFile( fpSam, header ) ;
 		fpSam = NULL ;
+		header = NULL ;
 	}
 
 	bool IsOpened()
@@ -161,7 +161,7 @@ public:
 					bam_destroy1( b ) ;
 				b = bam_init1() ;
 
-				if ( samread( fpSam, b ) <= 0 )
+				if ( !ReadAlignment( fpSam, header, b, fileName ) )
 				{
 					atEnd = true ;
 					return 0 ;
@@ -187,9 +187,9 @@ public:
 			// Compute the exons segments from the reads
 			segCnt = 0 ;
 			start = b->core.pos ; //+ 1 ;
-			rawCigar = bam1_cigar( b ) ; 
+			rawCigar = bam_get_cigar( b ) ; 
 			// Check whether the query length is compatible with the read
-			if ( bam_cigar2qlen( &b->core, rawCigar ) != b->core.l_qseq ) 
+			if ( bam_cigar2qlen( b->core.n_cigar, rawCigar ) != b->core.l_qseq ) 
 				continue ;
 
 			bool clipMiddle = false ;
@@ -248,7 +248,7 @@ public:
 				++segCnt ;
 				segmentsSum += len ;
 			}
-			/*if ( !strcmp( bam1_qname( b ), "chr1:109656301-109749401W:ENST00000490758.2:381:1480:1090:1290:X" ) )
+			/*if ( !strcmp( bam_get_qname( b ), "chr1:109656301-109749401W:ENST00000490758.2:381:1480:1090:1290:X" ) )
 			{
 				for ( i = 0 ; i < segCnt ; ++i )
 					printf( "(%d %d) ", segments[i].a, segments[i].b ) ;
@@ -284,7 +284,7 @@ public:
 
 	char* GetChromName( int tid )
 	{
-		return fpSam->header->target_name[ tid ] ; 
+		return (char *)sam_hdr_tid2name( header, tid ) ; 
 	}
 
 	int GetChromIdFromName( const char *s )
@@ -300,12 +300,12 @@ public:
 
 	int GetChromLength( int tid )
 	{
-		return fpSam->header->target_len[ tid ] ;
+		return sam_hdr_tid2len( header, tid ) ;
 	}
 
 	int GetChromCount()
 	{
-		return fpSam->header->n_targets ;
+		return sam_hdr_nref( header ) ;
 	}
 
 	void GetMatePosition( int &chrId, int64_t &pos )
@@ -376,7 +376,7 @@ public:
 
 	char *GetReadId()
 	{
-		return bam1_qname( b ) ;
+		return bam_get_qname( b ) ;
 	}
 
 	bool IsUnique()
@@ -478,12 +478,15 @@ public:
 		int gcCnt = 0 ;
 		for ( i = 0 ; i < b->core.l_qseq ; ++i )
 		{
-			int bit = bam1_seqi( bam1_seq( b ), i ) ;
+			int bit = bam_seqi( bam_get_seq( b ), i ) ;
 			if ( bit == 2 || bit == 4 )
 				++gcCnt ;		
 		}
 		if ( gcCnt >= threshold * b->core.l_qseq )
 			return true ;
+		// This return was missing, and compilers then assume that the function always returns true.
+		// Keep that result. A rule that looks at the bases needs them for CRAM too, see SkipBases in Open.
+		return true ;
 	}
 
 	void GetGeneralInfo( bool stopEarly = false )
@@ -505,7 +508,7 @@ public:
 					bam_destroy1( b ) ;
 				b = bam_init1() ;
 
-				if ( samread( fpSam, b ) <= 0 )
+				if ( !ReadAlignment( fpSam, header, b, fileName ) )
 				{
 					end = true ;
 					break ;

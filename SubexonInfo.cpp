@@ -17,10 +17,11 @@
 
 #define ABS(x) ((x)<0?-(x):(x))
 
-char usage[] = "./subexon-info alignment.bam intron.splice [options]\n"
+char usage[] = "./subexon-info alignment.bam/cram intron.splice [options]\n"
 		"options:\n"
 		"\t--minDepth INT: the minimum coverage depth considered as part of a subexon (default: 2)\n"
-		"\t--noStats: do not compute the statistical scores (default: not used)\n" ;
+		"\t--noStats: do not compute the statistical scores (default: not used)\n"
+		"\t--ref STRING: the reference fasta file for CRAM input (default: not used)\n" ;
 char buffer[4096] ;
 
 int gMinDepth ;
@@ -789,10 +790,16 @@ int main( int argc, char *argv[] )
 			++i ;
 			continue ;
 		}
+		else if ( !strcmp( argv[i], "--ref" ) && i + 1 < argc )
+		{
+			SetCramReference( argv[i + 1] ) ;
+			++i ;
+			continue ;
+		}
 		else
 		{
 			fprintf( stderr, "Unknown argument: %s\n", argv[i] ) ;
-			return 0 ;
+			return 1 ;
 		}
 	}
 

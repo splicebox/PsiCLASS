@@ -10,7 +10,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "sam.h"
+#include "alignmentFile.hpp"
 
 #define LINE_SIZE 8193
 #define QUEUE_SIZE 10001
@@ -83,13 +83,15 @@ char nucToNum[26] = { 0, 4, 1, 4, 4, 4, 2,
 void PrintHelp()
 {
 	printf( 
-		"Prints reads from the SAM/BAM file that containing junctions.\n" 
+		"Prints reads from the SAM/BAM/CRAM file that containing junctions.\n" 
 		"Usage: ./a.out input [option]>output\n"
 		"Options:\n"
 	    "\t-j xx [-B]: Output the junctions using 1-based coordinates. The format is \"reference id\" start end \"# of read\" strand.(They are sorted)\n and the xx is an integer means the maximum unqualified anchor length for a splice junction(default=8). If -B, the splice junction must be supported by a read whose both anchors are longer than xx.\n"
 	    "\t-a: Output all the junctions, and use non-positive support number to indicate unqualified junctions.\n"
 	    "\t-y: If the bits from YS field of bam matches the argument, we filter the alignment (default: 4).\n"
 			"\t--stranded un/rf/fr: stranded library fr-firststrand/secondstrand (default: not set).\n"
+	    "\t--ref: the reference fasta file for CRAM input.\n"
+	    "\t--readIds xx: only output the read ids of the first xx alignments.\n"
 	      ) ;
 }
 
@@ -762,14 +764,36 @@ char GetStrandFromStrandedLib(int flag)
 	}
 }
 
+// Read a line of SAM text from a file whose header has been read. Do not open the file again
+// for this, because a pipe can be read only once. Return false at the end of the file.
+bool ReadSamLine( samFile *fp, char *buffer, int size, const char *fileName )
+{
+	// When there is no header, reading it leaves the first alignment in fp->line.
+	if ( fp->line.l == 0 )
+	{
+		int ret = hts_getline( fp, '\n', &fp->line ) ;
+		if ( ret == -1 )
+			return false ;
+		if ( ret < -1 )
+		{
+			fprintf( stderr, "Error: can not read the alignments in %s. The file is truncated or damaged.\n", fileName ) ;
+			exit( 1 ) ;
+		}
+	}
+	snprintf( buffer, size, "%s\n", fp->line.s ) ;
+	fp->line.l = 0 ;
+	return true ;
+}
+
 int main( int argc, char *argv[] ) 
 {
 	FILE *fp ;
- 	samfile_t *fpsam ;
+ 	samFile *fpsam = NULL ;
+	sam_hdr_t *header = NULL ;
 	bam1_t *b = NULL ;
 	bool useSam = true ;
 
- 	int i, len ;
+ 	int i ;
  	int startLocation ; 
 	bool flagRemove = false ;
 	char prevChrome[103] ;
@@ -781,6 +805,7 @@ int main( int argc, char *argv[] )
 	flagStrict = false ;
 	junctionCnt = 0 ;
 	bool hasMateReadIdSuffix = false ;
+	int readIdCnt = -1 ;
 
 	strcpy( prevChrome, "" ) ;
 	flagRemove = true ;
@@ -832,7 +857,6 @@ int main( int argc, char *argv[] )
 		else if ( !strcmp( argv[i], "--hasMateIdSuffix" ) )
 		{
 			hasMateReadIdSuffix = true ;
-			++i ;
 		}
 		else if ( !strcmp( argv[i], "--stranded" ) )
 		{
@@ -842,6 +866,16 @@ int main( int argc, char *argv[] )
 				strandedLib = 1 ;
 			else if ( !strcmp(argv[i + 1], "fr" ) )
 				strandedLib = 2 ;
+			++i ;
+		}
+		else if ( !strcmp( argv[i], "--ref" ) && i + 1 < argc )
+		{
+			SetCramReference( argv[i + 1] ) ;
+			++i ;
+		}
+		else if ( !strcmp( argv[i], "--readIds" ) && i + 1 < argc )
+		{
+			readIdCnt = atoi( argv[i + 1] ) ;
 			++i ;
 		}
 		else if ( i > 1 )
@@ -856,38 +890,41 @@ int main( int argc, char *argv[] )
 		return 0 ;
 	}
 
-	len = strlen( argv[1] ) ;
-	if ( argv[1][len-3] == 'b' || argv[1][len-3] == 'B' )
-	{	
-		if ( !( fpsam = samopen( argv[1], "rb", 0 ) ) )
-			return 0 ;
-
-		if ( !fpsam->header )
+	fp = NULL ;
+	if ( !strcmp( argv[1], "-" ) )
+	{
+		if ( readIdCnt >= 0 )
 		{
-			//samclose( fpsam ) ;
-			//fpsam = samopen( argv[1], "r", 0 ) ;
-			//if ( !fpsam->header )
-			//{
-			useSam = false ;
-			fp = fopen( argv[1], "r" ) ;
-			//}
+			fpsam = OpenAlignmentFile( "-", &header ) ;
+			b = bam_init1() ;
+			for ( i = 0 ; i < readIdCnt && ReadAlignment( fpsam, header, b, "-" ) ; ++i )
+				printf( "%s\n", bam_get_qname( b ) ) ;
+			bam_destroy1( b ) ;
+			CloseAlignmentFile( fpsam, header ) ;
+			return 0 ;
 		}
+		useSam = false ;
+		fp = stdin ;
 	}
 	else
 	{
-		useSam = false ;
-		fp = NULL ;
-		if ( !strcmp( argv[1], "-" ) )
-			fp = stdin ;
-		else
-			fp = fopen( argv[1], "r" ) ;
-		if ( fp == NULL )
+		fpsam = OpenAlignmentFile( argv[1], &header ) ;
+		if ( readIdCnt >= 0 )
 		{
-			printf( "Could not open file %s\n", argv[1] ) ;
+			b = bam_init1() ;
+			for ( i = 0 ; i < readIdCnt && ReadAlignment( fpsam, header, b, argv[1] ) ; ++i )
+				printf( "%s\n", bam_get_qname( b ) ) ;
+			bam_destroy1( b ) ;
+			CloseAlignmentFile( fpsam, header ) ;
 			return 0 ;
 		}
+
+		// sam_read1 can not parse SAM text without a header, so this program parses it.
+		if ( hts_get_format( fpsam )->format == sam && sam_hdr_nref( header ) == 0 )
+			useSam = false ;
 	}
 
+	bool ignoreComputedNM = ( useSam && IgnoreComputedNM( fpsam, header ) ) ;
 	while ( 1 )
 	{
 		int flag = 0 ;
@@ -896,15 +933,15 @@ int main( int argc, char *argv[] )
 			if ( b )
 				bam_destroy1( b ) ;
 			b = bam_init1() ;
-			if ( samread( fpsam, b ) <= 0 )
+			if ( !ReadAlignment( fpsam, header, b, argv[1] ) )
 				break ;
 			if ( b->core.tid >= 0 )
-				strcpy( col[2], fpsam->header->target_name[b->core.tid] ) ;
+				strcpy( col[2], sam_hdr_tid2name( header, b->core.tid ) ) ;
 			else
 				continue ;
 				//strcpy( col[2], "-1" ) ;
-			cigar2string( &(b->core), bam1_cigar( b ), col[5] ) ;
-			strcpy( col[0], bam1_qname( b ) ) ;	
+			cigar2string( &(b->core), bam_get_cigar( b ), col[5] ) ;
+			strcpy( col[0], bam_get_qname( b ) ) ;	
 			flag = b->core.flag ;	
 			if ( bam_aux_get( b, "NH" ) )
 			{	
@@ -923,7 +960,7 @@ int main( int argc, char *argv[] )
 				NH = 1 ;
 			}
 
-			if ( bam_aux_get( b, "NM" ) )
+			if ( bam_aux_get( b, "NM" ) && !( ignoreComputedNM && bam_aux_get( b, "nM" ) ) )
 			{
 				editDistance = bam_aux2i( bam_aux_get( b, "NM" ) ) ;
 			}
@@ -945,7 +982,7 @@ int main( int argc, char *argv[] )
 			
 			for ( i = 0 ; i < b->core.l_qseq ; ++i )
 			{
-				int bit = bam1_seqi( bam1_seq( b ), i ) ;
+				int bit = bam_seqi( bam_get_seq( b ), i ) ;
 				switch ( bit )
 				{
 					case 1: col[9][i] = 'A' ; break ;
@@ -966,7 +1003,12 @@ int main( int argc, char *argv[] )
 		else
 		{
 			char *p ;
-			if ( !fgets( line, LINE_SIZE, fp ) )
+			if ( fp != NULL )
+			{
+				if ( !fgets( line, LINE_SIZE, fp ) )
+					break ;
+			}
+			else if ( !ReadSamLine( fpsam, line, LINE_SIZE, argv[1] ) )
 				break ;
 			if ( line[0] == '\0' || line[0] == '@' )
 				continue ;
