@@ -20,8 +20,8 @@ PsiCLASS is a reference-based transcriptome assembler for single or multiple RNA
 ### Install
 
 1. Clone the [GitHub repo](https://github.com/splicebox/psiclass), e.g. with `git clone https://github.com/splicebox/psiclass.git`
-2. Install [htslib](https://github.com/samtools/htslib) 1.10 or newer, including its header files, e.g. with `conda install -c conda-forge -c bioconda htslib`, `brew install htslib` or `apt install libhts-dev`
-3. Run `make` in the repo directory. It looks for htslib in the active conda environment, then with pkg-config, then in the default directories of the compiler. If htslib is somewhere else, run `make HTSLIB_PREFIX=/path/to/htslib`, where the directory contains `include/htslib` and `lib`. With Homebrew, that is `make HTSLIB_PREFIX="$(brew --prefix htslib)"`
+2. Install [htslib](https://github.com/samtools/htslib) 1.10 or newer, including its header files, e.g. with `conda install -c conda-forge -c bioconda htslib`, `brew install htslib` or `apt install libhts-dev`. Reading CRAM 3.1 files, which samtools writes by default since version 1.22, needs htslib 1.12 or newer
+3. Run `make` in the repo directory. It looks for htslib in the active conda environment, then with pkg-config, then in the default directories of the compiler. If htslib is somewhere else, run `make HTSLIB_PREFIX=/path/to/htslib`, where the directory contains `include/htslib` and `lib`. With Homebrew, that is `make HTSLIB_PREFIX="$(brew --prefix htslib)"`. To build with another htslib later, run `make clean` first
 
 You will find the executable files in the downloaded directory. If you want to run PsiCLASS without specifying the directory, you can either add the directory of PsiCLASS to the environment variable PATH or create a soft link ("ln -s") of the file "psiclass" to a directory in PATH.
 
@@ -69,7 +69,9 @@ When running PsiCLASS with STAR alignments, run STAR with the option `--outSAMst
 
 	./psiclass -b s1.cram,s2.cram --ref genome.fa
 
-If there is no `genome.fa.fai` file, PsiCLASS creates it, so the directory of the genome must be writable in that case. Without `--ref`, the reference is looked up by htslib: in the CRAM file itself if it is embedded, with the environment variables `REF_PATH` and `REF_CACHE`, and at the path recorded in the CRAM header. PsiCLASS stops with an error if the reference is missing or does not match the CRAM file.
+If there is no `genome.fa.fai` file, PsiCLASS creates it, so the directory of the genome must be writable in that case. Without `--ref`, the reference is looked up by htslib: in the CRAM file itself if it is embedded, with the environment variables `REF_PATH` and `REF_CACHE`, and at the path recorded in the CRAM header. PsiCLASS stops with an error if the reference is missing. A reference that does not match the CRAM file is normally detected too, but not always for contigs with few reads, so make sure to give the right file.
+
+For every alignment in a CRAM file, htslib computes the tag NM, the number of mismatches and indels. By default STAR writes the tag nM but not NM. PsiCLASS recognizes this from the STAR command line in the header, and then gives the same results for BAM and CRAM. They can differ if the header has lost the command lines, if STAR wrote neither tag, if another program added NM without a line in the header (e.g. `samtools calmd --no-PG`), or if files with and without NM were merged. They can also differ for a BAM file converted from CRAM, because it contains the computed NM.
 
 *Truncated files.* PsiCLASS stops with an error if a BAM or CRAM file is truncated. This includes BAM files without the end-of-file marker, which earlier versions accepted with a warning. Run `samtools quickcheck -v *.bam` to find such files.
 

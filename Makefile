@@ -12,11 +12,14 @@ endif
 endif
 endif
 
+COMMA = ,
 ifneq ($(HTSLIB_PREFIX),)
-	LINKPATH = -I$(HTSLIB_PREFIX)/include -L$(HTSLIB_PREFIX)/lib -Wl,-rpath,$(HTSLIB_PREFIX)/lib
+	LINKPATH = -I$(HTSLIB_PREFIX)/include -L$(HTSLIB_PREFIX)/lib -Wl,-rpath,$(abspath $(HTSLIB_PREFIX))/lib
 	HTSLIB_LIBS = -lhts
 else
-	LINKPATH = $(shell pkg-config --cflags htslib 2>/dev/null)
+	# pkg-config gives -L only for directories the system does not search, so the programs need the rpath there.
+	LINKPATH = $(shell pkg-config --cflags htslib 2>/dev/null) \
+		$(patsubst -L%,-Wl$(COMMA)-rpath$(COMMA)%,$(shell pkg-config --libs-only-L htslib 2>/dev/null))
 	HTSLIB_LIBS = $(shell pkg-config --libs htslib 2>/dev/null || echo -lhts)
 endif
 LINKFLAGS = $(HTSLIB_LIBS) -lm -lpthread

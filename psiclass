@@ -120,6 +120,10 @@ for ( $i = 0 ; $i < @ARGV ; ++$i )
 	}
 	elsif ( $ARGV[$i] eq "--ref" )
 	{
+		if ( !defined $ARGV[$i + 1] || $ARGV[$i + 1] eq "" )
+		{
+			die "Error: --ref needs the path to the reference fasta file.\n" ;
+		}
 		$refFile = $ARGV[$i + 1] ;
 		$refOpt = " --ref $refFile" ;
 		++$i ;

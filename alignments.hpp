@@ -40,6 +40,7 @@ private:
 	void Open()
 	{
 		fpSam = OpenAlignmentFile( fileName, &header ) ;
+		SkipBases( fpSam ) ; // no result depends on the bases or on NM here.
 
 		// Collect the chromosome information
 		for ( int i = 0 ; i < sam_hdr_nref( header ) ; ++i )		
@@ -483,6 +484,9 @@ public:
 		}
 		if ( gcCnt >= threshold * b->core.l_qseq )
 			return true ;
+		// This return was missing, and compilers then assume that the function always returns true.
+		// Keep that result. A rule that looks at the bases needs them for CRAM too, see SkipBases in Open.
+		return true ;
 	}
 
 	void GetGeneralInfo( bool stopEarly = false )

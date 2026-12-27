@@ -82,6 +82,15 @@ inline const char *OpenFilesHint( int error )
 	return ( error == EMFILE ) ? " Too many files are open, raise the limit with \"ulimit -n\"." : "" ;
 }
 
+// CRAM 3.1, which samtools writes by default since version 1.22, can be read since htslib 1.12.
+inline bool IsCramTooNew( const htsFormat *format )
+{
+	int major = 0, minor = 0 ;
+	if ( format->version.major < 3 || ( format->version.major == 3 && format->version.minor < 1 ) )
+		return false ;
+	return sscanf( hts_version(), "%d.%d", &major, &minor ) == 2 && major == 1 && minor < 12 ;
+}
+
 // Open a SAM/BAM/CRAM file and read its header. The format is decided by the content of the file.
 // Exit if the file can not be used.
 inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
@@ -94,6 +103,12 @@ inline samFile *OpenAlignmentFile( const char *fileName, sam_hdr_t **header )
 		exit( 1 ) ;
 	}
 	enum htsExactFormat format = hts_get_format( fp )->format ;
+	if ( format == cram && IsCramTooNew( hts_get_format( fp ) ) )
+	{
+		fprintf( stderr, "Error: %s is a CRAM %d.%d file, but the installed htslib %s can only read CRAM up to 3.0. Install htslib 1.12 or newer, or convert the file with \"samtools view -C --output-fmt-option version=3.0\".\n",
+			fileName, hts_get_format( fp )->version.major, hts_get_format( fp )->version.minor, hts_version() ) ;
+		exit( 1 ) ;
+	}
 	if ( ( format != sam && format != bam && format != cram ) || ( *header = sam_hdr_read( fp ) ) == NULL )
 	{
 		fprintf( stderr, "Error: %s is not a valid SAM, BAM or CRAM file.\n", fileName ) ;
@@ -135,6 +150,51 @@ inline bool ReadAlignment( samFile *fp, sam_hdr_t *header, bam1_t *b, const char
 	else
 		fprintf( stderr, "Error: can not read the alignments in %s. The file is truncated or damaged, or has an invalid alignment.\n", fileName ) ;
 	exit( 1 ) ;
+}
+
+// htslib computes the tag NM for the alignments in a CRAM file, even if they had none. STAR writes
+// only nM by default, so to give the same results as for BAM, NM should be ignored for alignments
+// with nM. Return false if NM is not computed, or if the header tells that STAR was asked for NM or
+// that another program added it.
+inline bool IgnoreComputedNM( samFile *fp, sam_hdr_t *header )
+{
+	if ( hts_get_format( fp )->format != cram )
+		return false ;
+
+	const char *option = "--outSAMattributes" ;
+	const char *p = sam_hdr_str( header ) ;
+	if ( p != NULL && ( strstr( p, "calmd" ) || strstr( p, "fillmd" )
+		|| strstr( p, "SetNmMdAndUqTags" ) || strstr( p, "SetNmAndUqTags" ) ) )
+		return false ;
+	while ( p != NULL && ( p = strstr( p, option ) ) != NULL )
+	{
+		p += strlen( option ) ;
+		// Go through the values, up to the next option or the end of the field. STAR ignores what
+		// follows Standard, which has no NM.
+		while ( 1 )
+		{
+			p += strspn( p, " " ) ;
+			size_t len = strcspn( p, " \t\n" ) ;
+			if ( len == 0 || !strncmp( p, "--", 2 ) || !strncmp( p, "Standard", 8 ) )
+				break ;
+			if ( ( len == 2 && !strncmp( p, "NM", 2 ) ) || ( len == 3 && !strncmp( p, "All", 3 ) ) )
+				return false ;
+			p += len ;
+		}
+	}
+	return true ;
+}
+
+// Do not decode the bases of a CRAM file. Then htslib does not load the reference, of which every
+// open file may otherwise hold a whole chromosome. NM is not available either.
+inline void SkipBases( samFile *fp )
+{
+	if ( hts_get_format( fp )->format != cram )
+		return ;
+	// Keep the qualities, because they tell the length of the read. Leave out the unused template
+	// length too: for slices with several chromosomes, htslib loads the reference to compute it.
+	hts_set_opt( fp, CRAM_OPT_REQUIRED_FIELDS, 0xffff & ~( SAM_SEQ | SAM_TLEN ) ) ;
+	hts_set_opt( fp, CRAM_OPT_DECODE_MD, 0 ) ;
 }
 
 inline void CloseAlignmentFile( samFile *fp, sam_hdr_t *header )

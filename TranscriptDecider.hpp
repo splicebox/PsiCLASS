@@ -170,7 +170,13 @@ public:
 				sprintf( buffer, "%s_sample_%d.gtf", outputPrefix, i ) ;
 			else
 				sprintf( buffer, "sample_%d.gtf", i ) ;
+			errno = 0 ;
 			FILE *fp = fopen( buffer, "w" ) ;
+			if ( fp == NULL )
+			{
+				fprintf( stderr, "Error: can not write %s.%s\n", buffer, OpenFilesHint( errno ) ) ;
+				exit( 1 ) ;
+			}
 			outputFPs.push_back( fp ) ;
 		}
 	}

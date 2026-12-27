@@ -924,6 +924,7 @@ int main( int argc, char *argv[] )
 			useSam = false ;
 	}
 
+	bool ignoreComputedNM = ( useSam && IgnoreComputedNM( fpsam, header ) ) ;
 	while ( 1 )
 	{
 		int flag = 0 ;
@@ -959,7 +960,7 @@ int main( int argc, char *argv[] )
 				NH = 1 ;
 			}
 
-			if ( bam_aux_get( b, "NM" ) )
+			if ( bam_aux_get( b, "NM" ) && !( ignoreComputedNM && bam_aux_get( b, "nM" ) ) )
 			{
 				editDistance = bam_aux2i( bam_aux_get( b, "NM" ) ) ;
 			}
